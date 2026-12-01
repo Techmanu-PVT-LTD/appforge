@@ -1,0 +1,130 @@
+name: Publish toolchain
+
+# Builds and publishes everything AppForge's setup screen downloads, as a
+# GitHub release whose toolchain.json the app reads from
+# releases/latest/download/toolchain.json.
+#
+# gen_snapshot: Google ships Flutter's Android release compiler only for
+# x64 hosts. This builds it from the Flutter engine source on a native
+# linux-arm64 runner, so it runs inside AppForge's Ubuntu arm64 environment.
+on:
+  workflow_dispatch:
+    inputs:
+      flutter_version:
+        description: Flutter release tag
+        required: true
+        default: "3.50.0"
+      android_platform:
+        description: Android platform installed by sdkmanager
+        required: true
+        default: android-36
+      build_tools:
+        description: Android build-tools version
+        required: true
+        default: 36.0.0
+      cmdline_tools_url:
+        description: Android command-line tools zip for Linux
+        required: true
+        default: https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+      aapt2_url:
+        description: Static linux-arm64 aapt2 binary (Google ships x86_64 only)
+        required: true
+      ubuntu_release:
+        description: Ubuntu base release directory on cdimage.ubuntu.com
+        required: true
+        default: "24.04"
+
+permissions:
+  contents: write
+
+jobs:
+  gen-snapshot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      matrix:
+        mode: [release, profile]
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache || true
+      - name: Install depot_tools
+        run: |
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$HOME/depot_tools"
+          echo "$HOME/depot_tools" >> "$GITHUB_PATH"
+      - name: Fetch Flutter engine source
+        run: |
+          git clone --depth 1 --branch "${{ inputs.flutter_version }}" https://github.com/flutter/flutter.git
+          cd flutter
+          cp engine/scripts/standard.gclient .gclient
+          gclient sync -D --no-history --shallow
+      - name: Build gen_snapshot
+        working-directory: flutter/engine/src
+        run: |
+          ./flutter/tools/gn --android --android-cpu arm64 --runtime-mode "${{ matrix.mode }}" --no-rbe --no-enable-unittests
+          ninja -C "out/android_${{ matrix.mode }}_arm64" gen_snapshot
+          bin=$(find "out/android_${{ matrix.mode }}_arm64" -path '*clang_arm64*' -name gen_snapshot -type f | head -n 1)
+          test -n "$bin"
+          file "$bin"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$bin" "$GITHUB_WORKSPACE/dist/gen_snapshot"
+          cd "$GITHUB_WORKSPACE/dist"
+          zip "gen_snapshot-android-arm64-${{ matrix.mode }}-linux-arm64.zip" gen_snapshot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gen-snapshot-${{ matrix.mode }}
+          path: dist/*.zip
+
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mirror Ubuntu base, Android command-line tools and aapt2
+        run: |
+          mkdir dist
+          base="https://cdimage.ubuntu.com/ubuntu-base/releases/${{ inputs.ubuntu_release }}/release"
+          rootfs=$(curl -fsSL "$base/" | grep -o 'ubuntu-base-[0-9.]*-base-arm64\.tar\.gz' | sort -V | tail -n 1)
+          test -n "$rootfs"
+          curl -fsSL "$base/$rootfs" -o dist/ubuntu-base-arm64.tar.gz
+          curl -fsSL "${{ inputs.cmdline_tools_url }}" -o dist/commandlinetools-linux.zip
+          curl -fsSL "${{ inputs.aapt2_url }}" -o dist/aapt2
+          file dist/aapt2 | grep -q 'ARM aarch64'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirror
+          path: dist/*
+
+  publish:
+    needs: [gen-snapshot, mirror]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write toolchain.json and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ inputs.flutter_version }}-${{ github.run_number }}"
+          tag="toolchain-$version"
+          url="https://github.com/${{ github.repository }}/releases/download/$tag"
+          cat > dist/toolchain.json <<EOF
+          {
+            "version": "$version",
+            "flutterVersion": "${{ inputs.flutter_version }}",
+            "androidPlatform": "${{ inputs.android_platform }}",
+            "buildTools": "${{ inputs.build_tools }}",
+            "downloadMb": 2600,
+            "assets": {
+              "rootfs": "$url/ubuntu-base-arm64.tar.gz",
+              "cmdlineTools": "$url/commandlinetools-linux.zip",
+              "aapt2": "$url/aapt2",
+              "genSnapshotRelease": "$url/gen_snapshot-android-arm64-release-linux-arm64.zip",
+              "genSnapshotProfile": "$url/gen_snapshot-android-arm64-profile-linux-arm64.zip"
+            }
+          }
+          EOF
+          gh release create "$tag" dist/* \
+            --repo "${{ github.repository }}" \
+            --title "Toolchain $version" \
+            --notes "AppForge build toolchain for Flutter ${{ inputs.flutter_version }}." \
+            --latest

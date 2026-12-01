@@ -1,0 +1,24 @@
+name: Update bundled proot
+
+# Refreshes android/app/src/main/jniLibs/arm64-v8a with Termux's latest
+# proot build and commits it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  proot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y patchelf binutils
+      - run: bash toolchain/fetch-proot.sh
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/app/src/main/jniLibs
+          git diff --cached --quiet || git commit -m "Update bundled proot"
+          git push
