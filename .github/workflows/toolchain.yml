@@ -27,8 +27,9 @@ on:
         required: true
         default: https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
       aapt2_url:
-        description: Static linux-arm64 aapt2 binary (Google ships x86_64 only)
+        description: Static linux-arm64 aapt2, as a binary or a zip containing build-tools/aapt2 (Google ships x86_64 only)
         required: true
+        default: https://github.com/lzhiyong/android-sdk-tools/releases/download/36.0.0/android-sdk-tools-static-aarch64.zip
       ubuntu_release:
         description: Ubuntu base release directory on cdimage.ubuntu.com
         required: true
@@ -85,8 +86,14 @@ jobs:
           test -n "$rootfs"
           curl -fsSL "$base/$rootfs" -o dist/ubuntu-base-arm64.tar.gz
           curl -fsSL "${{ inputs.cmdline_tools_url }}" -o dist/commandlinetools-linux.zip
-          curl -fsSL "${{ inputs.aapt2_url }}" -o dist/aapt2
-          file dist/aapt2 | grep -q 'ARM aarch64'
+          curl -fsSL "${{ inputs.aapt2_url }}" -o aapt2.download
+          if unzip -l aapt2.download > /dev/null 2>&1; then
+            unzip -q -j aapt2.download '*/aapt2' -d aapt2-zip
+            mv aapt2-zip/aapt2 dist/aapt2
+          else
+            mv aapt2.download dist/aapt2
+          fi
+          file dist/aapt2 | grep 'ARM aarch64' | grep -q 'statically linked'
       - uses: actions/upload-artifact@v4
         with:
           name: mirror
