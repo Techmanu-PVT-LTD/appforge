@@ -62,7 +62,10 @@ jobs:
         working-directory: flutter/engine/src
         run: |
           ./flutter/tools/gn --android --android-cpu arm64 --runtime-mode "${{ matrix.mode }}" --no-rbe --no-enable-unittests
-          ninja -C "out/android_${{ matrix.mode }}_arm64" gen_snapshot
+          # Only the host-side binary: the plain "gen_snapshot" alias also
+          # builds the Android-side one, which needs the NDK sysroot (not
+          # published for arm64 hosts).
+          ninja -C "out/android_${{ matrix.mode }}_arm64" clang_arm64/gen_snapshot
           bin=$(find "out/android_${{ matrix.mode }}_arm64" -path '*clang_arm64*' -name gen_snapshot -type f | head -n 1)
           test -n "$bin"
           file "$bin"
